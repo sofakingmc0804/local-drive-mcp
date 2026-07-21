@@ -1,3 +1,12 @@
 node_modules/
 logs/
 .env
+.env.local
+.env.*.local
+*.log
+npm-debug.log*
+*.pid
+.DS_Store
+Thumbs.db
+dist/
+coverage/
