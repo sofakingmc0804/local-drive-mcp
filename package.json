@@ -1,0 +1,19 @@
+{
+  "name": "local-drive-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Streamable HTTP MCP server that exposes guarded local drive tools for ChatGPT Developer Mode.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "check": "node --check src/server.js && node --check src/filesystem.js && node --check scripts/smoke-test.mjs",
+    "smoke": "node scripts/smoke-test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "jose": "^6.2.3",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {}
+}
