@@ -2,7 +2,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fsp from "node:fs/promises";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,40 +12,41 @@ import { fileURLToPath } from "node:url";
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const serverScript = path.join(projectRoot, "src", "server.js");
 const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "local-drive-mcp-"));
-const port = 7332;
-const url = `http://127.0.0.1:${port}/mcp`;
-
-const child = spawn(process.execPath, [serverScript], {
-  cwd: projectRoot,
-  stdio: ["ignore", "pipe", "pipe"],
-  env: {
-    ...process.env,
-    LOCAL_DRIVE_MCP_HOST: "127.0.0.1",
-    LOCAL_DRIVE_MCP_PORT: String(port),
-    LOCAL_DRIVE_ROOTS: tempRoot,
-    LOCAL_DRIVE_ALLOW_ALL: "0",
-    LOCAL_DRIVE_ALLOW_WRITE: "1",
-    LOCAL_DRIVE_ALLOW_DELETE: "1",
-    LOCAL_DRIVE_MAX_BYTES: "1048576",
-    LOCAL_DRIVE_SEARCH_LIMIT: "50",
-    LOCAL_DRIVE_MCP_TOKEN: ""
-  }
-});
-
 let serverOutput = "";
-child.stdout.on("data", (chunk) => {
-  serverOutput += chunk.toString("utf8");
-});
-child.stderr.on("data", (chunk) => {
-  serverOutput += chunk.toString("utf8");
-});
-
-await waitForHealth(`http://127.0.0.1:${port}/health`);
-
-const client = new Client({ name: "local-drive-mcp-smoke-test", version: "0.1.0" });
-const transport = new StreamableHTTPClientTransport(new URL(url));
+let child;
+let client;
+let transport;
 
 try {
+  const port = await reserveLoopbackPort();
+  const url = `http://127.0.0.1:${port}/mcp`;
+  child = spawn(process.execPath, [serverScript], {
+    cwd: projectRoot,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      LOCAL_DRIVE_MCP_HOST: "127.0.0.1",
+      LOCAL_DRIVE_MCP_PORT: String(port),
+      LOCAL_DRIVE_ROOTS: tempRoot,
+      LOCAL_DRIVE_ALLOW_ALL: "0",
+      LOCAL_DRIVE_ALLOW_WRITE: "1",
+      LOCAL_DRIVE_ALLOW_DELETE: "1",
+      LOCAL_DRIVE_MAX_BYTES: "1048576",
+      LOCAL_DRIVE_SEARCH_LIMIT: "50",
+      LOCAL_DRIVE_MCP_TOKEN: ""
+    }
+  });
+  child.stdout.on("data", (chunk) => {
+    serverOutput += chunk.toString("utf8");
+  });
+  child.stderr.on("data", (chunk) => {
+    serverOutput += chunk.toString("utf8");
+  });
+
+  await waitForHealth(`http://127.0.0.1:${port}/health`);
+
+  client = new Client({ name: "local-drive-mcp-smoke-test", version: "0.1.0" });
+  transport = new StreamableHTTPClientTransport(new URL(url));
   await client.connect(transport);
 
   const tools = await client.request({ method: "tools/list", params: {} }, ListToolsResultSchema);
@@ -70,9 +73,24 @@ try {
   await call("delete_path", { path: folder, recursive: true, confirm: "DELETE" });
   console.log(`Smoke test passed: ${url}`);
 } finally {
-  await transport.close().catch(() => {});
-  child.kill();
+  await transport?.close().catch(() => {});
+  if (child?.exitCode === null) {
+    const exited = once(child, "exit");
+    child.kill();
+    await exited;
+  }
   await fsp.rm(tempRoot, { recursive: true, force: true });
+}
+
+async function reserveLoopbackPort() {
+  const reservation = net.createServer();
+  await new Promise((resolve, reject) => {
+    reservation.once("error", reject);
+    reservation.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = reservation.address();
+  await new Promise((resolve, reject) => reservation.close((error) => error ? reject(error) : resolve()));
+  return port;
 }
 
 async function call(name, args) {
@@ -95,9 +113,8 @@ async function waitForHealth(healthUrl) {
     try {
       const response = await fetch(healthUrl);
       if (response.ok) return;
-    } catch {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
 
   throw new Error(`Server did not start. Output:\n${serverOutput}`);
