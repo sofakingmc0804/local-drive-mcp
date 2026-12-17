@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const serverScript = path.join(projectRoot, "src", "server.js");
-const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "local-drive-mcp-"));
+const tempRoot = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), "local-drive-mcp-")));
 let serverOutput = "";
 let child;
 let client;
