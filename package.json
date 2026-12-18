@@ -10,7 +10,8 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "check": "node --check src/server.js && node --check src/filesystem.js && node --check scripts/smoke-test.mjs",
+    "check": "node --check src/env.js && node --check src/auth.js && node --check src/filesystem.js && node --check src/server.js && node --check scripts/smoke-test.mjs && node --check tests/local-drive.test.mjs",
+    "test": "node --test tests/local-drive.test.mjs",
     "smoke": "node scripts/smoke-test.mjs"
   },
   "dependencies": {

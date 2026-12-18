@@ -26,6 +26,9 @@ import { config as fsConfig } from "./filesystem.js";
 
 const HOST = process.env.LOCAL_DRIVE_MCP_HOST || "127.0.0.1";
 const PORT = Number.parseInt(process.env.LOCAL_DRIVE_MCP_PORT || "7331", 10);
+if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) {
+  throw new Error(`Invalid LOCAL_DRIVE_MCP_PORT: ${process.env.LOCAL_DRIVE_MCP_PORT}`);
+}
 const SERVER_NAME = "local-drive-mcp";
 const SERVER_VERSION = "0.1.0";
 
@@ -133,6 +136,7 @@ async function shutdown() {
     await transport.close().catch(() => {});
   }
   server.close(() => process.exit(0));
+  server.closeIdleConnections?.();
 }
 
 function buildServer() {

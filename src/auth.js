@@ -1,4 +1,5 @@
 import "./env.js";
+import crypto from "node:crypto";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
 const AUTH_MODE = (process.env.LOCAL_DRIVE_AUTH_MODE || (process.env.LOCAL_DRIVE_MCP_TOKEN ? "bearer" : "none")).toLowerCase();
@@ -46,7 +47,7 @@ export async function requireAuth(req, res, next) {
   }
 
   if (AUTH_MODE === "bearer") {
-    if (STATIC_TOKEN && token === STATIC_TOKEN) {
+    if (safeTokenEquals(token, STATIC_TOKEN)) {
       req.auth = { mode: "bearer" };
       next();
       return;
@@ -91,13 +92,25 @@ function bearerToken(req) {
   return match ? match[1] : "";
 }
 
+function safeTokenEquals(actual, expected) {
+  if (!actual || !expected) return false;
+  const actualHash = crypto.createHash("sha256").update(actual, "utf8").digest();
+  const expectedHash = crypto.createHash("sha256").update(expected, "utf8").digest();
+  return crypto.timingSafeEqual(actualHash, expectedHash);
+}
+
 function publicBaseUrl(req) {
   const configured = process.env.LOCAL_DRIVE_MCP_PUBLIC_BASE_URL;
   if (configured) return configured.replace(/\/+$/, "");
 
-  const proto = req.headers["x-forwarded-proto"] || req.protocol || "http";
-  const host = req.headers["x-forwarded-host"] || req.headers.host;
+  const proto = firstHeaderValue(req.headers["x-forwarded-proto"]) || req.protocol || "http";
+  const host = firstHeaderValue(req.headers["x-forwarded-host"]) || req.headers.host;
   return `${proto}://${host}`;
+}
+
+function firstHeaderValue(value) {
+  if (!value) return "";
+  return String(value).split(",")[0].trim();
 }
 
 function splitList(value) {

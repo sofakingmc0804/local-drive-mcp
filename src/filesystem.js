@@ -130,6 +130,8 @@ export async function editFile(args) {
   assertWriteEnabled();
   if (args.find === "") throw new Error("find cannot be empty.");
   const target = await resolveAllowedPath(args.path, { mustExist: true, forWrite: true });
+  const stat = await fsp.lstat(target.absolute);
+  if (!stat.isFile()) throw new Error("Path is not a file.");
   const before = await fsp.readFile(target.absolute, "utf8");
   let after;
   let replacements;
@@ -164,6 +166,11 @@ export async function copyPath(args) {
   assertWriteEnabled();
   const source = await resolveAllowedPath(args.source, { mustExist: true });
   const destination = await resolveAllowedPath(args.destination, { forWrite: true });
+  if (isSamePath(source, destination)) throw new Error("Source and destination refer to the same path.");
+  const srcStat = await fsp.lstat(source.absolute);
+  if (srcStat.isDirectory() && isSelfDescendant(source, destination)) {
+    throw new Error("Cannot copy a directory into itself.");
+  }
   if (!args.overwrite && await exists(destination.absolute)) {
     throw new Error("Destination already exists. Set overwrite=true to replace it.");
   }
@@ -180,6 +187,12 @@ export async function movePath(args) {
   assertWriteEnabled();
   const source = await resolveAllowedPath(args.source, { mustExist: true, forWrite: true });
   const destination = await resolveAllowedPath(args.destination, { forWrite: true });
+  await assertNotProtectedRoot(source.absolute);
+  if (isSamePath(source, destination)) throw new Error("Source and destination refer to the same path.");
+  const srcStat = await fsp.lstat(source.absolute);
+  if (srcStat.isDirectory() && isSelfDescendant(source, destination)) {
+    throw new Error("Cannot move a directory into itself.");
+  }
 
   if (await exists(destination.absolute)) {
     if (!args.overwrite) throw new Error("Destination already exists. Set overwrite=true to replace it.");
@@ -189,7 +202,18 @@ export async function movePath(args) {
   }
 
   await fsp.mkdir(path.dirname(destination.absolute), { recursive: true });
-  await fsp.rename(source.absolute, destination.absolute);
+  try {
+    await fsp.rename(source.absolute, destination.absolute);
+  } catch (error) {
+    if (error?.code !== "EXDEV") throw error;
+    await fsp.cp(source.absolute, destination.absolute, {
+      recursive: srcStat.isDirectory(),
+      force: false,
+      errorOnExist: true,
+      verbatimSymlinks: true
+    });
+    await fsp.rm(source.absolute, { recursive: srcStat.isDirectory(), force: false });
+  }
   return { source: source.absolute, destination: destination.absolute };
 }
 
@@ -289,15 +313,21 @@ async function walkDirectory(root, options) {
   }
 }
 
-async function getAllowedRoots() {
+async function getAllowedRootEntries() {
   const rawRoots = config.allowAll ? await detectMountedRoots() : configuredRootInputs();
-  const roots = [];
+  const entries = [];
   for (const rawRoot of rawRoots) {
-    const absolute = normalizeInputPath(rawRoot);
-    if (!await exists(absolute)) continue;
-    roots.push(await fsp.realpath(absolute));
+    const logical = path.resolve(normalizeInputPath(rawRoot));
+    if (!await exists(logical)) continue;
+    const real = path.resolve(await fsp.realpath(logical));
+    entries.push({ logical, real });
   }
-  return [...new Set(roots.map((item) => path.resolve(item)))];
+  return entries;
+}
+
+async function getAllowedRoots() {
+  const entries = await getAllowedRootEntries();
+  return [...new Set(entries.map((item) => item.real))];
 }
 
 function configuredRootInputs() {
@@ -310,12 +340,9 @@ function configuredRootInputs() {
 
 async function detectMountedRoots() {
   if (process.platform !== "win32") return [path.parse(os.homedir()).root || "/"];
-  const roots = [];
-  for (let code = 65; code <= 90; code += 1) {
-    const root = `${String.fromCharCode(code)}:\\`;
-    if (await exists(root)) roots.push(root);
-  }
-  return roots;
+  const letters = Array.from({ length: 26 }, (_, offset) => `${String.fromCharCode(65 + offset)}:\\`);
+  const checks = await Promise.all(letters.map(async (root) => ((await exists(root)) ? root : null)));
+  return checks.filter(Boolean);
 }
 
 async function resolveAllowedPath(input, options = {}) {
@@ -324,22 +351,37 @@ async function resolveAllowedPath(input, options = {}) {
   if (options.mustExist && !targetExists) throw new Error(`Path does not exist: ${absolute}`);
   if (config.allowAll) return { absolute, real: targetExists ? await fsp.realpath(absolute) : absolute };
 
-  const roots = await getAllowedRoots();
-  if (roots.length === 0) throw new Error("No allowed roots are available. Check LOCAL_DRIVE_ROOTS.");
+  const rootEntries = await getAllowedRootEntries();
+  if (rootEntries.length === 0) throw new Error("No allowed roots are available. Check LOCAL_DRIVE_ROOTS.");
 
   if (targetExists) {
     const real = await fsp.realpath(absolute);
-    if (roots.some((root) => isInsideRoot(absolute, root) && isInsideRoot(real, root))) {
+    if (rootEntries.some((entry) => isInsideAnyRootForm(absolute, entry) && isInsideRoot(real, entry.real))) {
       return { absolute, real };
     }
   } else {
     const parentReal = await nearestExistingParentRealpath(absolute);
-    if (roots.some((root) => isInsideRoot(absolute, root) && isInsideRoot(parentReal, root))) {
+    if (rootEntries.some((entry) => isInsideAnyRootForm(absolute, entry) && isInsideRoot(parentReal, entry.real))) {
       return { absolute, real: absolute };
     }
   }
 
   throw new Error(`Path is outside allowed roots: ${absolute}`);
+}
+
+function isInsideAnyRootForm(candidate, entry) {
+  return isInsideRoot(candidate, entry.logical) || isInsideRoot(candidate, entry.real);
+}
+
+function isSamePath(a, b) {
+  return (
+    normalizeForCompare(a.absolute) === normalizeForCompare(b.absolute) ||
+    normalizeForCompare(a.real) === normalizeForCompare(b.real)
+  );
+}
+
+function isSelfDescendant(source, destination) {
+  return isInsideRoot(destination.absolute, source.absolute) || isInsideRoot(destination.real, source.real);
 }
 
 function normalizeInputPath(input) {
@@ -381,10 +423,14 @@ function normalizeForCompare(input) {
 
 async function assertNotProtectedRoot(target) {
   const normalized = normalizeForCompare(target);
-  const driveRoots = (await detectMountedRoots()).map(normalizeForCompare);
-  const allowedRoots = (await getAllowedRoots()).map(normalizeForCompare);
-  if (driveRoots.includes(normalized) || allowedRoots.includes(normalized)) {
-    throw new Error("Refusing to delete a drive root or configured allowed root.");
+  const real = (await exists(target)) ? normalizeForCompare(await fsp.realpath(target)) : normalized;
+  const protectedRoots = new Set((await detectMountedRoots()).map(normalizeForCompare));
+  for (const entry of await getAllowedRootEntries()) {
+    protectedRoots.add(normalizeForCompare(entry.logical));
+    protectedRoots.add(normalizeForCompare(entry.real));
+  }
+  if (protectedRoots.has(normalized) || protectedRoots.has(real)) {
+    throw new Error("Refusing to delete or move a drive root or configured allowed root.");
   }
 }
 
